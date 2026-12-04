@@ -37,10 +37,12 @@ import {
   Send,
   MessageSquareReply,
   CornerDownRight,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { QA_CATEGORIES, DEFAULT_QA_CARDS } from '@/lib/constants/qa-data';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { useToast } from '@/components/ui/Toast';
+import { generateTaarufExcelBlob } from '@/lib/utils/taaruf-excel-export';
 import {
   isNotificationSupported,
   getNotificationPermission,
@@ -200,6 +202,7 @@ export function Stage2ProsesTaaruf({
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isIdeaSheetOpen, setIsIdeaSheetOpen] = useState(false);
   const [isLogOpen, setIsLogOpen] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
 
   // Full Text Viewer Popup Modal
   const [viewFullModal, setViewFullModal] = useState<{
@@ -1201,6 +1204,42 @@ export function Stage2ProsesTaaruf({
   const activityLogs: ActivityLogItem[] = useMemo(() => {
     return taarufData?.activityLogs || [];
   }, [taarufData]);
+
+  // Export all Ta'aruf conversations chronologically from start to end to Excel (.xlsx) - Owner Only
+  const handleExportExcel = async () => {
+    if (!isOwner || isExportingExcel) return;
+
+    if (questions.length === 0) {
+      showToast("Belum ada percakapan ta'aruf yang dapat diekspor.", 'info');
+      return;
+    }
+
+    try {
+      setIsExportingExcel(true);
+      const { blob, filename } = await generateTaarufExcelBlob({
+        cards: questions,
+        priaName,
+        wanitaName,
+      });
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+      showToast(`File Excel (${filename}) berhasil diunduh!`, 'success');
+    } catch (err) {
+      console.error('Export Excel failed:', err);
+      showToast('Gagal membuat file Excel. Silakan coba lagi.', 'error');
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
 
   // Update question card with logging
   const updateQuestion = (questionId: string, patch: Partial<QuestionItem>, logMeta?: { title: string; action: string; oldValue: string; newValue: string; details?: string }) => {
@@ -2604,6 +2643,26 @@ export function Stage2ProsesTaaruf({
             </span>
           </div>
         )}
+
+        {/* Export Excel Khusus Pemilik */}
+        {isOwner && (
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={isExportingExcel}
+            className="w-full py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 border border-emerald-200 text-emerald-800 font-extrabold text-xs rounded-2xl flex items-center justify-center gap-2 transition-all active:scale-95 shadow-2xs"
+            title="Unduh seluruh percakapan ta'aruf dari awal sampai akhir ke format Excel (.xlsx)"
+          >
+            {isExportingExcel ? (
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
+            ) : (
+              <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+            )}
+            <span>
+              {isExportingExcel ? 'Menyiapkan File Excel...' : 'Export Percakapan ke Excel (.xlsx)'}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Kontrol Hak Akses Pengisian Jawaban Pasangan */}
@@ -3293,14 +3352,31 @@ export function Stage2ProsesTaaruf({
             </button>
 
             {isOwner && (
-              <button
-                type="button"
-                onClick={() => setIsLogOpen(true)}
-                className="w-full py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors"
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Riwayat Log Aktivitas ({activityLogs.length})</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIsLogOpen(true)}
+                  className="w-full py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Riwayat Log Aktivitas ({activityLogs.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  disabled={isExportingExcel}
+                  className="w-full py-2 px-3 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors shadow-2xs"
+                  title="Unduh seluruh percakapan ta'aruf dari awal sampai akhir ke format Excel (.xlsx)"
+                >
+                  {isExportingExcel ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  )}
+                  <span>{isExportingExcel ? 'Menyiapkan Excel...' : 'Export Percakapan Excel (.xlsx)'}</span>
+                </button>
+              </>
             )}
           </div>
 
