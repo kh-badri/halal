@@ -1105,9 +1105,11 @@ if ($route === 'notifications' && $method === 'GET') {
                 $seeded[] = [
                     'id' => 'notif_q_' . $cId,
                     'type' => 'question',
+                    'cardId' => $cId,
+                    'focus' => 'question',
                     'title' => '💬 Pertanyaan Baru Masuk',
                     'body' => $askerName . ': "' . mb_substr($qText, 0, 48) . (mb_strlen($qText) > 48 ? '...' : '') . '"',
-                    'url' => '/tahap/proses-taaruf#' . $cId,
+                    'url' => '/tahap/proses-taaruf/?cardId=' . rawurlencode($cId) . '&focus=question#' . rawurlencode($cId),
                     'targetRole' => $userRole,
                     'senderRole' => $asker,
                     'senderName' => $askerName,
@@ -1121,9 +1123,11 @@ if ($route === 'notifications' && $method === 'GET') {
                 $seeded[] = [
                     'id' => 'notif_ans_w_' . $cId,
                     'type' => 'answer',
+                    'cardId' => $cId,
+                    'focus' => 'answer-wanita',
                     'title' => '💌 Jawaban dari ' . $wanitaName,
                     'body' => 'Jawaban terkirim: "' . mb_substr($card['answerWanita'], 0, 48) . '..."',
-                    'url' => '/tahap/proses-taaruf#' . $cId,
+                    'url' => '/tahap/proses-taaruf/?cardId=' . rawurlencode($cId) . '&focus=answer-wanita#' . rawurlencode($cId),
                     'targetRole' => 'pria',
                     'senderRole' => 'wanita',
                     'senderName' => $wanitaName,
@@ -1134,9 +1138,11 @@ if ($route === 'notifications' && $method === 'GET') {
                 $seeded[] = [
                     'id' => 'notif_ans_p_' . $cId,
                     'type' => 'answer',
+                    'cardId' => $cId,
+                    'focus' => 'answer-pria',
                     'title' => '💌 Jawaban dari ' . $priaName,
                     'body' => 'Jawaban terkirim: "' . mb_substr($card['answerPria'], 0, 48) . '..."',
-                    'url' => '/tahap/proses-taaruf#' . $cId,
+                    'url' => '/tahap/proses-taaruf/?cardId=' . rawurlencode($cId) . '&focus=answer-pria#' . rawurlencode($cId),
                     'targetRole' => 'wanita',
                     'senderRole' => 'pria',
                     'senderName' => $priaName,
@@ -1147,19 +1153,59 @@ if ($route === 'notifications' && $method === 'GET') {
 
             // Sub questions
             foreach (($card['subQuestions'] ?? []) as $sub) {
+                $subId = $sub['id'] ?? '';
                 $subAsker = $sub['asker'] ?? 'pria';
                 $subAskerName = $subAsker === 'pria' ? $priaName : $wanitaName;
+                $subQs = $subId ? '&subId=' . rawurlencode($subId) : '';
                 if ($subAsker !== $userRole) {
                     $seeded[] = [
-                        'id' => 'notif_sub_' . ($sub['id'] ?? uniqid()),
+                        'id' => 'notif_sub_' . ($subId ?: uniqid()),
                         'type' => 'sub_question',
+                        'cardId' => $cId,
+                        'subId' => $subId,
+                        'focus' => 'sub',
                         'title' => '💬 Sanggahan Baru dari ' . $subAskerName,
                         'body' => '"' . mb_substr($sub['question'] ?? '', 0, 48) . '..."',
-                        'url' => '/tahap/proses-taaruf#' . $cId,
+                        'url' => '/tahap/proses-taaruf/?cardId=' . rawurlencode($cId) . $subQs . '&focus=sub#' . rawurlencode($cId),
                         'targetRole' => $userRole,
                         'senderRole' => $subAsker,
                         'senderName' => $subAskerName,
                         'createdAt' => $sub['createdAt'] ?? date('c'),
+                        'readBy' => [],
+                    ];
+                }
+
+                // Partner answer to sub-question
+                if ($userRole === 'pria' && !empty($sub['sentAtWanita']) && !empty($sub['answerWanita'])) {
+                    $seeded[] = [
+                        'id' => 'notif_sub_ans_w_' . ($subId ?: uniqid()),
+                        'type' => 'sub_answer',
+                        'cardId' => $cId,
+                        'subId' => $subId,
+                        'focus' => 'sub-answer-wanita',
+                        'title' => '💬 Tanggapan Sanggahan Masuk',
+                        'body' => $wanitaName . ' menanggapi sanggahan pada: "' . mb_substr($qText, 0, 35) . '..."',
+                        'url' => '/tahap/proses-taaruf/?cardId=' . rawurlencode($cId) . $subQs . '&focus=sub-answer-wanita#' . rawurlencode($cId),
+                        'targetRole' => 'pria',
+                        'senderRole' => 'wanita',
+                        'senderName' => $wanitaName,
+                        'createdAt' => $sub['sentAtWanita'] ?? date('c'),
+                        'readBy' => [],
+                    ];
+                } else if ($userRole === 'wanita' && !empty($sub['sentAtPria']) && !empty($sub['answerPria'])) {
+                    $seeded[] = [
+                        'id' => 'notif_sub_ans_p_' . ($subId ?: uniqid()),
+                        'type' => 'sub_answer',
+                        'cardId' => $cId,
+                        'subId' => $subId,
+                        'focus' => 'sub-answer-pria',
+                        'title' => '💬 Tanggapan Sanggahan Masuk',
+                        'body' => $priaName . ' menanggapi sanggahan pada: "' . mb_substr($qText, 0, 35) . '..."',
+                        'url' => '/tahap/proses-taaruf/?cardId=' . rawurlencode($cId) . $subQs . '&focus=sub-answer-pria#' . rawurlencode($cId),
+                        'targetRole' => 'wanita',
+                        'senderRole' => 'pria',
+                        'senderName' => $priaName,
+                        'createdAt' => $sub['sentAtPria'] ?? date('c'),
                         'readBy' => [],
                     ];
                 }
@@ -1170,9 +1216,11 @@ if ($route === 'notifications' && $method === 'GET') {
                 $seeded[] = [
                     'id' => 'notif_agree_' . $cId,
                     'type' => 'agreed',
+                    'cardId' => $cId,
+                    'focus' => 'card',
                     'title' => '🎉 Poin Pertanyaan Disepakati!',
                     'body' => '"' . mb_substr($qText, 0, 45) . '..." telah disepakati bersama.',
-                    'url' => '/tahap/proses-taaruf#' . $cId,
+                    'url' => '/tahap/proses-taaruf/?cardId=' . rawurlencode($cId) . '&focus=card#' . rawurlencode($cId),
                     'targetRole' => $userRole,
                     'senderRole' => 'system',
                     'senderName' => 'Road To Halal',
@@ -1734,6 +1782,10 @@ if (preg_match('#^m/([a-zA-Z0-9_-]+)$#', $route, $matches)) {
                 $partnerPushTitle = null;
                 $partnerPushBody = null;
                 $senderRole = $input['lastActorRole'] ?? ($isPartner ? 'wanita' : 'pria');
+                $targetCardId = '';
+                $targetSubId = '';
+                $notifType = 'taaruf_activity';
+                $notifFocus = 'card';
 
                 foreach ($newCards as $nc) {
                     $ncId = $nc['id'] ?? '';
@@ -1747,6 +1799,9 @@ if (preg_match('#^m/([a-zA-Z0-9_-]+)$#', $route, $matches)) {
                             $partnerPushTitle = '💬 Pertanyaan Baru Masuk';
                             $partnerPushBody = $askerName . ': "' . mb_substr($nc['question'], 0, 45) . (mb_strlen($nc['question']) > 45 ? '...' : '') . '"';
                             $senderRole = $nc['asker'] ?? $senderRole;
+                            $targetCardId = $ncId;
+                            $notifType = 'question';
+                            $notifFocus = 'question';
                             break;
                         }
                     } else {
@@ -1755,31 +1810,52 @@ if (preg_match('#^m/([a-zA-Z0-9_-]+)$#', $route, $matches)) {
                             $partnerPushTitle = '💌 Jawaban Masuk dari Pasangan';
                             $partnerPushBody = $priaNameDisplay . ' telah mengirim jawaban pada: "' . mb_substr($nc['question'] ?? '', 0, 38) . '..."';
                             $senderRole = 'pria';
+                            $targetCardId = $ncId;
+                            $notifType = 'answer';
+                            $notifFocus = 'answer-pria';
                             break;
                         }
                         if (!empty($nc['sentAtWanita']) && $nc['sentAtWanita'] !== ($old['sentAtWanita'] ?? '')) {
                             $partnerPushTitle = '💌 Jawaban Masuk dari Pasangan';
                             $partnerPushBody = $wanitaNameDisplay . ' telah mengirim jawaban pada: "' . mb_substr($nc['question'] ?? '', 0, 38) . '..."';
                             $senderRole = 'wanita';
+                            $targetCardId = $ncId;
+                            $notifType = 'answer';
+                            $notifFocus = 'answer-wanita';
                             break;
                         }
 
                         // 3. Sub-Question / Sanggahan Added
                         $oldSubs = $old['subQuestions'] ?? [];
                         $newSubs = $nc['subQuestions'] ?? [];
+                        $oldSubMap = [];
+                        foreach ($oldSubs as $os) { $oldSubMap[$os['id'] ?? ''] = $os; }
+
                         if (count($newSubs) > count($oldSubs)) {
-                            $lastSub = end($newSubs);
-                            $isWanitaSub = ($lastSub['asker'] ?? '') === 'wanita';
+                            $addedSub = null;
+                            foreach ($newSubs as $nsCandidate) {
+                                $candId = $nsCandidate['id'] ?? '';
+                                if ($candId && !isset($oldSubMap[$candId])) {
+                                    $addedSub = $nsCandidate;
+                                    break;
+                                }
+                            }
+                            if (!$addedSub) {
+                                $addedSub = end($newSubs);
+                            }
+                            $isWanitaSub = ($addedSub['asker'] ?? '') === 'wanita';
                             $subAskerName = $isWanitaSub ? $wanitaNameDisplay : $priaNameDisplay;
                             $partnerPushTitle = '💬 Sanggahan / Sub-Pertanyaan Baru';
-                            $partnerPushBody = $subAskerName . ': "' . mb_substr($lastSub['question'] ?? '', 0, 42) . '..."';
-                            $senderRole = $lastSub['asker'] ?? $senderRole;
+                            $partnerPushBody = $subAskerName . ': "' . mb_substr($addedSub['question'] ?? '', 0, 42) . '..."';
+                            $senderRole = $addedSub['asker'] ?? $senderRole;
+                            $targetCardId = $ncId;
+                            $targetSubId = $addedSub['id'] ?? '';
+                            $notifType = 'sub_question';
+                            $notifFocus = 'sub';
                             break;
                         }
 
                         // 4. Sub-Question Answer Sent
-                        $oldSubMap = [];
-                        foreach ($oldSubs as $os) { $oldSubMap[$os['id'] ?? ''] = $os; }
                         foreach ($newSubs as $ns) {
                             $nsId = $ns['id'] ?? '';
                             $os = $oldSubMap[$nsId] ?? null;
@@ -1788,12 +1864,20 @@ if (preg_match('#^m/([a-zA-Z0-9_-]+)$#', $route, $matches)) {
                                     $partnerPushTitle = '💬 Tanggapan Sanggahan Masuk';
                                     $partnerPushBody = $priaNameDisplay . ' menanggapi sanggahan pada: "' . mb_substr($nc['question'] ?? '', 0, 35) . '..."';
                                     $senderRole = 'pria';
+                                    $targetCardId = $ncId;
+                                    $targetSubId = $nsId;
+                                    $notifType = 'sub_answer';
+                                    $notifFocus = 'sub-answer-pria';
                                     break 2;
                                 }
                                 if (!empty($ns['sentAtWanita']) && $ns['sentAtWanita'] !== ($os['sentAtWanita'] ?? '')) {
                                     $partnerPushTitle = '💬 Tanggapan Sanggahan Masuk';
                                     $partnerPushBody = $wanitaNameDisplay . ' menanggapi sanggahan pada: "' . mb_substr($nc['question'] ?? '', 0, 35) . '..."';
                                     $senderRole = 'wanita';
+                                    $targetCardId = $ncId;
+                                    $targetSubId = $nsId;
+                                    $notifType = 'sub_answer';
+                                    $notifFocus = 'sub-answer-wanita';
                                     break 2;
                                 }
                             }
@@ -1803,14 +1887,28 @@ if (preg_match('#^m/([a-zA-Z0-9_-]+)$#', $route, $matches)) {
                         if (($nc['status'] ?? '') === 'sepakat' && ($old['status'] ?? '') !== 'sepakat') {
                             $partnerPushTitle = '🎉 Poin Pertanyaan Disepakati!';
                             $partnerPushBody = '"' . mb_substr($nc['question'] ?? '', 0, 45) . '..." telah disepakati bersama.';
+                            $targetCardId = $ncId;
+                            $notifType = 'agreed';
+                            $notifFocus = 'card';
                             break;
                         }
                     }
                 }
 
                 if ($partnerPushTitle && $partnerPushBody) {
-                    $targetCardId = !empty($nc['id']) ? '#' . $nc['id'] : '';
-                    $notifUrl = '/tahap/proses-taaruf' . $targetCardId;
+                    $queryParams = [];
+                    if (!empty($targetCardId)) {
+                        $queryParams['cardId'] = $targetCardId;
+                    }
+                    if (!empty($targetSubId)) {
+                        $queryParams['subId'] = $targetSubId;
+                    }
+                    if (!empty($notifFocus)) {
+                        $queryParams['focus'] = $notifFocus;
+                    }
+                    $qs = !empty($queryParams) ? '?' . http_build_query($queryParams) : '';
+                    $hash = !empty($targetCardId) ? '#' . rawurlencode($targetCardId) : '';
+                    $notifUrl = '/tahap/proses-taaruf/' . $qs . $hash;
 
                     $payload = [
                         'title' => $partnerPushTitle,
@@ -1825,7 +1923,10 @@ if (preg_match('#^m/([a-zA-Z0-9_-]+)$#', $route, $matches)) {
                     $existingNotifs = readJson($notifFile, []);
                     $newEntry = [
                         'id' => 'notif_' . time() . '_' . bin2hex(random_bytes(3)),
-                        'type' => 'taaruf_activity',
+                        'type' => $notifType,
+                        'cardId' => $targetCardId,
+                        'subId' => $targetSubId,
+                        'focus' => $notifFocus,
                         'title' => $partnerPushTitle,
                         'body' => $partnerPushBody,
                         'url' => $notifUrl,
