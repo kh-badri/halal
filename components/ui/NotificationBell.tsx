@@ -18,7 +18,10 @@ import {
 
 export interface NotificationItem {
   id: string;
-  type?: 'question' | 'answer' | 'sub_question' | 'agreed' | 'taaruf_activity' | 'system';
+  type?: 'question' | 'answer' | 'sub_question' | 'sub_answer' | 'agreed' | 'taaruf_activity' | 'system';
+  cardId?: string;
+  subId?: string;
+  focus?: string;
   title: string;
   body: string;
   url: string;
@@ -27,6 +30,62 @@ export interface NotificationItem {
   senderName?: string;
   createdAt: string;
   isRead?: boolean;
+}
+
+function parseNotificationTarget(notif: NotificationItem) {
+  let cardId = notif.cardId || '';
+  let subId = notif.subId || '';
+  let focusType = notif.focus || '';
+
+  if (notif.url) {
+    try {
+      const parsed = new URL(notif.url, 'https://local.invalid');
+      if (!cardId) {
+        cardId = parsed.searchParams.get('cardId') || '';
+      }
+      if (!cardId && parsed.hash && parsed.hash.length > 1) {
+        cardId = decodeURIComponent(parsed.hash.substring(1));
+      }
+      if (!subId) {
+        subId = parsed.searchParams.get('subId') || '';
+      }
+      if (!focusType) {
+        focusType = parsed.searchParams.get('focus') || '';
+      }
+    } catch {
+      const hashIndex = notif.url.indexOf('#');
+      if (!cardId && hashIndex !== -1) {
+        cardId = notif.url.substring(hashIndex + 1);
+      }
+    }
+  }
+
+  const inferredSenderRole: 'pria' | 'wanita' =
+    notif.senderRole === 'pria' || notif.senderRole === 'wanita'
+      ? notif.senderRole
+      : notif.targetRole === 'pria'
+      ? 'wanita'
+      : 'pria';
+
+  const titleLower = (notif.title || '').toLowerCase();
+  if (!focusType) {
+    if (notif.type === 'sub_answer' || titleLower.includes('tanggapan sanggahan')) {
+      focusType = inferredSenderRole === 'pria' ? 'sub-answer-pria' : 'sub-answer-wanita';
+    } else if (notif.type === 'sub_question' || titleLower.includes('sanggahan') || titleLower.includes('sub-pertanyaan')) {
+      focusType = 'sub';
+    } else if (notif.type === 'answer' || titleLower.includes('jawaban')) {
+      focusType = inferredSenderRole === 'pria' ? 'answer-pria' : 'answer-wanita';
+    } else if (notif.type === 'question' || titleLower.includes('pertanyaan baru')) {
+      focusType = 'question';
+    } else if (notif.type === 'agreed' || titleLower.includes('disepakati')) {
+      focusType = 'card';
+    }
+  }
+
+  const quoteMatch = (notif.body || '').match(/"([^"]+)"/);
+  const bodySnippet = quoteMatch ? quoteMatch[1].replace(/\.{3}$/, '').trim() : '';
+
+  return { cardId, subId, focusType, bodySnippet };
 }
 
 function formatRelativeTime(isoString?: string): string {
@@ -185,6 +244,9 @@ export const NotificationBell: React.FC = () => {
   // Mark a single notification as read and directly navigate to question/answer chat column
   const handleItemClick = async (notif: NotificationItem) => {
     closePopup();
+    if (typeof document !== 'undefined') {
+      document.body.style.overflow = '';
+    }
 
     try {
       // Mark as read in local state
@@ -205,36 +267,51 @@ export const NotificationBell: React.FC = () => {
       console.warn('Failed to mark read:', err);
     }
 
-    if (!notif.url) return;
+    const { cardId, subId, focusType, bodySnippet } = parseNotificationTarget(notif);
+    if (!notif.url && !cardId && !bodySnippet) return;
 
-    // Extract target card ID
-    const hashIndex = notif.url.indexOf('#');
-    const cardId = hashIndex !== -1 ? notif.url.substring(hashIndex + 1) : '';
+    const params = new URLSearchParams();
+    if (cardId) params.set('cardId', cardId);
+    if (subId) params.set('subId', subId);
+    if (focusType) params.set('focus', focusType);
+    const qs = params.toString();
+    const hashPart = cardId ? `#${encodeURIComponent(cardId)}` : '';
+    const targetUrl = `/tahap/proses-taaruf/${qs ? `?${qs}` : ''}${hashPart}`;
 
-    // Determine target column focus
-    let focusType = '';
-    if (notif.type === 'answer') {
-      focusType = notif.senderRole === 'pria' ? 'answer-pria' : 'answer-wanita';
-    } else if (notif.type === 'sub_question') {
-      focusType = 'sub';
-    } else if (notif.type === 'question') {
-      focusType = 'question';
-    }
+    const navPayload = {
+      cardId,
+      subId,
+      focusType,
+      bodySnippet,
+      createdAt: notif.createdAt,
+      notifType: notif.type,
+      ts: Date.now(),
+    };
 
-    if (typeof window !== 'undefined' && window.location.pathname.includes('/tahap/proses-taaruf')) {
-      if (cardId) {
-        window.location.hash = cardId;
+    const isOnTaarufPage =
+      typeof window !== 'undefined' &&
+      window.location.pathname.replace(/\/+$/, '') === '/tahap/proses-taaruf';
+
+    if (isOnTaarufPage) {
+      try {
+        window.history.replaceState(null, '', targetUrl);
+      } catch {
+        // Ignore history restrictions if any
       }
       // Broadcast instant navigation event to Stage2ProsesTaaruf component
       window.dispatchEvent(
         new CustomEvent('rth_navigate_card', {
-          detail: { cardId, focusType, notifType: notif.type },
+          detail: navPayload,
         })
       );
     } else {
-      const targetUrl = cardId && focusType
-        ? `/tahap/proses-taaruf?cardId=${encodeURIComponent(cardId)}&focus=${encodeURIComponent(focusType)}#${encodeURIComponent(cardId)}`
-        : notif.url;
+      if (typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem('rth_pending_notif_nav', JSON.stringify(navPayload));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
       router.push(targetUrl);
     }
   };
@@ -263,9 +340,26 @@ export const NotificationBell: React.FC = () => {
     return true;
   });
 
-  const getNotifIcon = (type?: string) => {
-    switch (type) {
+  const getNotifIcon = (type?: string, title?: string) => {
+    const t = (title || '').toLowerCase();
+    const resolvedType =
+      type && type !== 'taaruf_activity'
+        ? type
+        : t.includes('tanggapan sanggahan')
+        ? 'sub_answer'
+        : t.includes('sanggahan') || t.includes('sub-pertanyaan')
+        ? 'sub_question'
+        : t.includes('jawaban')
+        ? 'answer'
+        : t.includes('pertanyaan')
+        ? 'question'
+        : t.includes('disepakati')
+        ? 'agreed'
+        : type;
+
+    switch (resolvedType) {
       case 'answer':
+      case 'sub_answer':
         return (
           <div className="w-8 h-8 rounded-full bg-[#FEE2E2] text-[#DC2626] flex items-center justify-center shrink-0">
             <Mail className="w-4 h-4" />
@@ -438,7 +532,7 @@ export const NotificationBell: React.FC = () => {
                       }`}
                     >
                       {/* Icon Avatar */}
-                      {getNotifIcon(notif.type)}
+                      {getNotifIcon(notif.type, notif.title)}
 
                       {/* Content */}
                       <div className="flex-1 min-w-0 space-y-0.5">
@@ -492,8 +586,8 @@ export const NotificationBell: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setIsOpen(false);
-                    router.push('/tahap/proses-taaruf');
+                    closePopup();
+                    router.push('/tahap/proses-taaruf/');
                   }}
                   className="w-full py-1.5 bg-white hover:bg-sky-50 border border-sky-200 text-azure-700 font-extrabold rounded-xl transition-all shadow-2xs flex items-center justify-center gap-1"
                 >

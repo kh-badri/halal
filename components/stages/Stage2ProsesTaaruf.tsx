@@ -228,6 +228,17 @@ export function Stage2ProsesTaaruf({
   const [dateSortOrder, setDateSortOrder] = useState<'asc' | 'desc'>('asc');
   const datePickerInputRef = useRef<HTMLInputElement>(null);
   const dateScrollContainerRef = useRef<HTMLDivElement>(null);
+  const desktopDateScrollRef = useRef<HTMLDivElement>(null);
+  const hasInitializedDateFilterRef = useRef<boolean>(false);
+  const navScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingNavRef = useRef<{
+    cardId?: string;
+    subId?: string;
+    focusType?: string;
+    bodySnippet?: string;
+    createdAt?: string;
+    notifType?: string;
+  } | null>(null);
 
   const handleOpenDatePicker = () => {
     if (datePickerInputRef.current) {
@@ -379,7 +390,7 @@ export function Stage2ProsesTaaruf({
             showPushNotification('💬 Pertanyaan Baru Masuk', {
               body: `${partnerNameDisplay}: "${card.question}"`,
               tag: `new-question-${card.id}`,
-              url: '/tahap/proses-taaruf',
+              url: `/tahap/proses-taaruf/?cardId=${encodeURIComponent(card.id)}&focus=question#${encodeURIComponent(card.id)}`,
             });
             continue;
           }
@@ -397,7 +408,7 @@ export function Stage2ProsesTaaruf({
                 showPushNotification('💌 Jawaban Masuk dari Pasangan', {
                   body: `${partnerNameDisplay} telah mengirim jawaban: "${card.question.slice(0, 42)}${card.question.length > 42 ? '...' : ''}"`,
                   tag: `new-answer-${card.id}-${newSentAt}`,
-                  url: '/tahap/proses-taaruf',
+                  url: `/tahap/proses-taaruf/?cardId=${encodeURIComponent(card.id)}&focus=${partnerRole === 'pria' ? 'answer-pria' : 'answer-wanita'}#${encodeURIComponent(card.id)}`,
                 });
               }
             }
@@ -411,7 +422,7 @@ export function Stage2ProsesTaaruf({
                 showPushNotification('💬 Sanggahan / Sub-Pertanyaan Baru', {
                   body: `${partnerNameDisplay}: "${sub.question.slice(0, 45)}${sub.question.length > 45 ? '...' : ''}"`,
                   tag: `new-sub-q-${sub.id}`,
-                  url: '/tahap/proses-taaruf',
+                  url: `/tahap/proses-taaruf/?cardId=${encodeURIComponent(card.id)}&subId=${encodeURIComponent(sub.id)}&focus=sub#${encodeURIComponent(card.id)}`,
                 });
               } else if (oldSub) {
                 // Check if partner answered the sub-question
@@ -420,7 +431,7 @@ export function Stage2ProsesTaaruf({
                   showPushNotification('💬 Tanggapan Sanggahan Masuk', {
                     body: `${partnerNameDisplay} menanggapi sanggahan pada: "${card.question.slice(0, 35)}..."`,
                     tag: `sub-ans-${sub.id}-${sub[subPartnerSentField]}`,
-                    url: '/tahap/proses-taaruf',
+                    url: `/tahap/proses-taaruf/?cardId=${encodeURIComponent(card.id)}&subId=${encodeURIComponent(sub.id)}&focus=${partnerRole === 'pria' ? 'sub-answer-pria' : 'sub-answer-wanita'}#${encodeURIComponent(card.id)}`,
                   });
                 }
               }
@@ -431,7 +442,7 @@ export function Stage2ProsesTaaruf({
               showPushNotification('🎉 Poin Pertanyaan Disepakati!', {
                 body: `"${card.question.slice(0, 45)}..." telah disepakati bersama.`,
                 tag: `agreed-${card.id}`,
-                url: '/tahap/proses-taaruf',
+                url: `/tahap/proses-taaruf/?cardId=${encodeURIComponent(card.id)}&focus=card#${encodeURIComponent(card.id)}`,
               });
             }
           }
@@ -701,7 +712,15 @@ export function Stage2ProsesTaaruf({
         let sessionDate = c.sessionDate;
         if (!sessionDate && c.createdAt) {
           try {
-            sessionDate = new Date(c.createdAt).toISOString().slice(0, 10);
+            const parsed = new Date(c.createdAt);
+            if (!Number.isNaN(parsed.getTime())) {
+              const py = parsed.getFullYear();
+              const pm = String(parsed.getMonth() + 1).padStart(2, '0');
+              const pd = String(parsed.getDate()).padStart(2, '0');
+              sessionDate = `${py}-${pm}-${pd}`;
+            } else {
+              sessionDate = c.createdAt.slice(0, 10);
+            }
           } catch {
             sessionDate = c.createdAt.slice(0, 10);
           }
@@ -726,55 +745,166 @@ export function Stage2ProsesTaaruf({
       });
   }, [taarufData, userRole]);
 
-  // Handler to scroll, ensure visibility and highlight target question card & column
-  const navigateToCard = useCallback(
-    (cardId: string, focusType?: string) => {
-      if (!cardId) return;
+  // Helper to locate a visible target element (ignoring CSS-hidden mobile/desktop duplicate trees)
+  const findVisibleNavElement = useCallback((selectors: string[]): HTMLElement | null => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return null;
+    for (const selector of selectors) {
+      const nodes = document.querySelectorAll<HTMLElement>(selector);
+      for (const el of Array.from(nodes)) {
+        const style = window.getComputedStyle(el);
+        if (style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0) {
+          return el;
+        }
+      }
+    }
+    return null;
+  }, []);
 
-      // 1. Ensure the card is visible: switch activeTab and selectedDateFilter if needed
+  // Handler to scroll, ensure visibility and highlight exact target question, answer, sanggahan or response box
+  const navigateToCard = useCallback(
+    (navInput: string | {
+      cardId?: string;
+      subId?: string;
+      focusType?: string;
+      bodySnippet?: string;
+      createdAt?: string;
+      notifType?: string;
+    }, legacyFocusType?: string) => {
+      const nav =
+        typeof navInput === 'string'
+          ? { cardId: navInput, focusType: legacyFocusType }
+          : navInput || {};
+
+      const requestedCardId = nav.cardId || '';
+      const snippetLower = (nav.bodySnippet || '').trim().toLowerCase();
+
+      // 1. Locate target card by ID, falling back to snippet matching for legacy notifications
+      let targetCard = requestedCardId
+        ? questions.find((c) => c.id === requestedCardId)
+        : undefined;
+
+      if (!targetCard && snippetLower.length >= 4) {
+        targetCard = questions.find((c) => {
+          if (c.question?.toLowerCase().includes(snippetLower)) return true;
+          if (c.answerPria?.toLowerCase().includes(snippetLower)) return true;
+          if (c.answerWanita?.toLowerCase().includes(snippetLower)) return true;
+          if ((c.subQuestions || []).some((s) => s.question?.toLowerCase().includes(snippetLower))) return true;
+          return false;
+        });
+      }
+
+      if (!targetCard) {
+        if (requestedCardId || snippetLower) {
+          pendingNavRef.current = nav;
+          fetchLatestTaaruf();
+        }
+        return;
+      }
+
+      pendingNavRef.current = null;
+      hasInitializedDateFilterRef.current = true;
+      const resolvedCardId = targetCard.id;
+
+      // 2. Resolve specific sub-question ID if notification targets a sanggahan / tanggapan sanggahan
+      let resolvedSubId = nav.subId || '';
+      const focusType = nav.focusType || '';
+      const subs = targetCard.subQuestions || [];
+
+      if (!resolvedSubId && subs.length > 0 && (focusType === 'sub' || focusType === 'sub-answer-pria' || focusType === 'sub-answer-wanita')) {
+        if (focusType === 'sub' && snippetLower.length >= 4) {
+          const matchedSub = subs.find((s) => s.question?.toLowerCase().includes(snippetLower));
+          if (matchedSub) {
+            resolvedSubId = matchedSub.id;
+          }
+        }
+        if (!resolvedSubId && (focusType === 'sub-answer-pria' || focusType === 'sub-answer-wanita')) {
+          const sentField = focusType === 'sub-answer-pria' ? 'sentAtPria' : 'sentAtWanita';
+          const ansField = focusType === 'sub-answer-pria' ? 'answerPria' : 'answerWanita';
+          const candidateSubs = subs.filter((s) => Boolean(s[sentField]) || Boolean(s[ansField]?.trim()));
+          if (candidateSubs.length > 0) {
+            if (nav.createdAt) {
+              const targetTs = new Date(nav.createdAt).getTime();
+              let bestSub = candidateSubs[candidateSubs.length - 1];
+              let bestDiff = Infinity;
+              for (const cs of candidateSubs) {
+                const csTs = new Date(cs[sentField] || cs.createdAt || 0).getTime();
+                const diff = Math.abs(targetTs - csTs);
+                if (!Number.isNaN(diff) && diff < bestDiff) {
+                  bestDiff = diff;
+                  bestSub = cs;
+                }
+              }
+              resolvedSubId = bestSub.id;
+            } else {
+              resolvedSubId = candidateSubs[candidateSubs.length - 1].id;
+            }
+          }
+        }
+        if (!resolvedSubId) {
+          resolvedSubId = subs[subs.length - 1].id;
+        }
+      }
+
+      // 3. Ensure target card is visible regardless of current filters
+      setSearchQuery('');
+      setStatusFilter('all');
       setActiveTab((prevTab) => {
-        const targetCard = questions.find((c) => c.id === cardId);
-        if (targetCard && prevTab !== 'all' && prevTab !== targetCard.asker) {
-          return 'all';
+        if (prevTab !== 'all' && prevTab !== targetCard!.asker) {
+          return targetCard!.asker;
         }
         return prevTab;
       });
-
       setSelectedDateFilter((prevFilter) => {
-        const targetCard = questions.find((c) => c.id === cardId);
-        if (targetCard && prevFilter !== 'all' && prevFilter !== targetCard.sessionDate) {
-          return 'all';
+        const cardDate = targetCard!.sessionDate || 'all';
+        if (prevFilter !== 'all' && prevFilter !== cardDate) {
+          return cardDate;
         }
         return prevFilter;
       });
 
-      setStatusFilter((prevStatus) => (prevStatus !== 'all' ? 'all' : prevStatus));
+      if (typeof document !== 'undefined') {
+        document.body.style.overflow = '';
+      }
 
-      // 2. Wait for React render cycle, then scroll & focus
-      setTimeout(() => {
-        let targetEl: HTMLElement | null = null;
-
-        if (focusType === 'answer-pria') {
-          targetEl = document.getElementById(`answer-box-pria-${cardId}`);
-        } else if (focusType === 'answer-wanita') {
-          targetEl = document.getElementById(`answer-box-wanita-${cardId}`);
-        } else if (focusType === 'question') {
-          targetEl = document.getElementById(`question-box-${cardId}`);
-        } else if (focusType === 'sub') {
-          targetEl = document.getElementById(`sub-questions-${cardId}`);
+      // 4. Build ordered selector list pointing directly to the exact chat block
+      const selectors: string[] = [];
+      if (focusType === 'sub-answer-pria' && resolvedSubId) {
+        selectors.push(`[data-nav-target="sub-answer-pria-${resolvedSubId}"]`);
+        selectors.push(`[data-nav-target="sub-item-${resolvedSubId}"]`);
+      } else if (focusType === 'sub-answer-wanita' && resolvedSubId) {
+        selectors.push(`[data-nav-target="sub-answer-wanita-${resolvedSubId}"]`);
+        selectors.push(`[data-nav-target="sub-item-${resolvedSubId}"]`);
+      } else if (focusType === 'sub') {
+        if (resolvedSubId) {
+          selectors.push(`[data-nav-target="sub-item-${resolvedSubId}"]`);
         }
+        selectors.push(`[data-nav-target="sub-section-${resolvedCardId}"]`);
+      } else if (focusType === 'answer-pria') {
+        selectors.push(`[data-nav-target="answer-pria-${resolvedCardId}"]`);
+      } else if (focusType === 'answer-wanita') {
+        selectors.push(`[data-nav-target="answer-wanita-${resolvedCardId}"]`);
+      } else if (focusType === 'question') {
+        selectors.push(`[data-nav-target="question-${resolvedCardId}"]`);
+      }
 
-        // Fallback to the whole card container
-        if (!targetEl) {
-          targetEl =
-            document.getElementById(cardId) ||
-            document.querySelector(`[data-card-id="${cardId}"]`);
-        }
+      if (resolvedSubId && focusType.startsWith('sub')) {
+        selectors.push(`[data-nav-target="sub-section-${resolvedCardId}"]`);
+      }
+      selectors.push(`[data-nav-target="card-${resolvedCardId}"]`);
 
+      // 5. Wait for React state flush and poll briefly until the visible desktop/mobile node mounts
+      if (navScrollTimerRef.current) {
+        clearTimeout(navScrollTimerRef.current);
+      }
+
+      const tryScrollAndHighlight = (attempt: number) => {
+        const targetEl = findVisibleNavElement(selectors);
         if (targetEl) {
-          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const rect = targetEl.getBoundingClientRect();
+          const blockMode: ScrollLogicalPosition =
+            rect.height > window.innerHeight * 0.7 ? 'start' : 'center';
+          targetEl.scrollIntoView({ behavior: 'smooth', block: blockMode });
 
-          // Highlight with vibrant glowing ring
           targetEl.classList.add(
             'ring-4',
             'ring-azure-500',
@@ -784,60 +914,171 @@ export function Stage2ProsesTaaruf({
             'duration-500'
           );
 
-          // Focus textarea if editable
           const textarea =
-            targetEl.querySelector('textarea') ||
+            targetEl.querySelector<HTMLTextAreaElement>('textarea') ||
             (targetEl instanceof HTMLTextAreaElement ? targetEl : null);
           if (textarea && !textarea.disabled) {
-            textarea.focus();
+            try {
+              textarea.focus({ preventScroll: true });
+            } catch {
+              // Ignore if preventScroll unsupported
+            }
           }
 
           setTimeout(() => {
-            targetEl?.classList.remove(
+            targetEl.classList.remove(
               'ring-4',
               'ring-azure-500',
               'ring-offset-2',
               'shadow-lg'
             );
           }, 3500);
+          return;
         }
-      }, 250);
+
+        if (attempt < 20) {
+          navScrollTimerRef.current = setTimeout(() => tryScrollAndHighlight(attempt + 1), 65);
+        }
+      };
+
+      requestAnimationFrame(() => {
+        navScrollTimerRef.current = setTimeout(() => tryScrollAndHighlight(0), 60);
+      });
     },
-    [questions]
+    [questions, fetchLatestTaaruf, findVisibleNavElement]
   );
 
-  // Listen for direct navigation events from NotificationBell or URL Hash
+  // Auto-filter to the latest date with conversations on initial load (unless opening via notification target)
   useEffect(() => {
-    const handleCustomNav = (e: any) => {
-      if (e.detail?.cardId) {
-        navigateToCard(e.detail.cardId, e.detail.focusType);
+    if (loading || taarufData === null) return;
+
+    // Resolve any deferred notification navigation once questions sync
+    if (pendingNavRef.current && questions.length > 0) {
+      const deferred = pendingNavRef.current;
+      navigateToCard(deferred);
+      return;
+    }
+
+    if (hasInitializedDateFilterRef.current) return;
+
+    // 1. Check sessionStorage / query params / URL hash for direct notification target first
+    let deepLinkNav: any = null;
+    if (typeof window !== 'undefined') {
+      try {
+        const stored = window.sessionStorage.getItem('rth_pending_notif_nav');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          window.sessionStorage.removeItem('rth_pending_notif_nav');
+          if (parsed && (!parsed.ts || Date.now() - parsed.ts < 60000)) {
+            deepLinkNav = parsed;
+          }
+        }
+      } catch {
+        // Ignore storage error
+      }
+
+      if (!deepLinkNav) {
+        const params = new URLSearchParams(window.location.search);
+        const paramCardId = params.get('cardId') || '';
+        const paramSubId = params.get('subId') || '';
+        const paramFocus = params.get('focus') || '';
+        const hashId = window.location.hash && window.location.hash.length > 1
+          ? decodeURIComponent(window.location.hash.substring(1))
+          : '';
+        if (paramCardId || hashId) {
+          deepLinkNav = {
+            cardId: paramCardId || hashId,
+            subId: paramSubId || undefined,
+            focusType: paramFocus || undefined,
+          };
+        }
+      }
+    }
+
+    if (deepLinkNav && (deepLinkNav.cardId || deepLinkNav.bodySnippet)) {
+      hasInitializedDateFilterRef.current = true;
+      navigateToCard(deepLinkNav);
+      return;
+    }
+
+    // 2. Otherwise automatically filter to the latest date that actually has conversations
+    hasInitializedDateFilterRef.current = true;
+    if (questions.length > 0) {
+      const latestDate = Array.from(
+        new Set(questions.map((q) => q.sessionDate || getTodayDateString()))
+      ).sort((a, b) => b.localeCompare(a))[0];
+
+      if (latestDate) {
+        setSelectedDateFilter(latestDate);
+        const currentTabHasLatest =
+          activeTab === 'all' ||
+          questions.some((q) => q.asker === activeTab && q.sessionDate === latestDate);
+        if (!currentTabHasLatest) {
+          setActiveTab('all');
+        }
+      }
+    }
+  }, [loading, taarufData, questions, activeTab, navigateToCard]);
+
+  // Listen for direct navigation events from NotificationBell or manual URL hashchange
+  useEffect(() => {
+    const handleCustomNav = (e: Event) => {
+      const customEvent = e as CustomEvent;
+      if (customEvent.detail) {
+        try {
+          window.sessionStorage.removeItem('rth_pending_notif_nav');
+        } catch {
+          // Ignore storage error
+        }
+        navigateToCard(customEvent.detail);
       }
     };
 
     const handleHash = () => {
-      if (typeof window !== 'undefined' && window.location.hash) {
-        const hashId = window.location.hash.substring(1);
-        if (hashId) {
-          const params = new URLSearchParams(window.location.search);
-          const focusType = params.get('focus') || undefined;
-          navigateToCard(hashId, focusType);
-        }
+      if (typeof window !== 'undefined' && window.location.hash && window.location.hash.length > 1) {
+        const hashId = decodeURIComponent(window.location.hash.substring(1));
+        const params = new URLSearchParams(window.location.search);
+        navigateToCard({
+          cardId: params.get('cardId') || hashId,
+          subId: params.get('subId') || undefined,
+          focusType: params.get('focus') || undefined,
+        });
       }
     };
 
     window.addEventListener('rth_navigate_card', handleCustomNav);
     window.addEventListener('hashchange', handleHash);
 
-    // Initial check on mount once questions are ready
-    if (questions.length > 0) {
-      handleHash();
-    }
-
     return () => {
       window.removeEventListener('rth_navigate_card', handleCustomNav);
       window.removeEventListener('hashchange', handleHash);
     };
-  }, [navigateToCard, questions.length]);
+  }, [navigateToCard]);
+
+  // Keep selected date pill smoothly centered inside the mobile pill bar & desktop sidebar list
+  useEffect(() => {
+    if (selectedDateFilter === 'all') return;
+    const timer = setTimeout(() => {
+      const mContainer = dateScrollContainerRef.current;
+      if (mContainer) {
+        const pill = mContainer.querySelector<HTMLElement>(`[data-date-pill="${selectedDateFilter}"]`);
+        if (pill) {
+          const left = pill.offsetLeft - mContainer.clientWidth / 2 + pill.clientWidth / 2;
+          mContainer.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
+        }
+      }
+
+      const dContainer = desktopDateScrollRef.current;
+      if (dContainer) {
+        const btn = dContainer.querySelector<HTMLElement>(`[data-date-pill="${selectedDateFilter}"]`);
+        if (btn) {
+          const top = btn.offsetTop - dContainer.clientHeight / 2 + btn.clientHeight / 2;
+          dContainer.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+        }
+      }
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [selectedDateFilter]);
 
   // Statistics
   const totalCount = questions.length;
@@ -1434,6 +1675,11 @@ export function Stage2ProsesTaaruf({
     const existingCards = taarufData?.qaCards || [];
     saveTaarufWithLog({ ...taarufData, qaCards: [...existingCards, newCard] }, log);
 
+    setSelectedDateFilter(targetSessionDate);
+    if (activeTab !== 'all' && activeTab !== formAsker) {
+      setActiveTab(formAsker);
+    }
+
     setFormQuestion('');
     setFormAnswerSelf('');
     setFormPrinciple(false);
@@ -1482,13 +1728,14 @@ export function Stage2ProsesTaaruf({
     showToast(`Pertanyaan ditambahkan ke kolom ${targetAsker === 'pria' ? 'Calon Pria' : 'Calon Perempuan'} (Sesi ${formatShortDateIndonesian(targetSessionDate)})`, 'success');
   };
 
-  const renderQuestionCard = (q: QuestionItem) => {
+  const renderQuestionCard = (q: QuestionItem, layoutMode: 'mobile' | 'desktop') => {
     return (
       <div
-        key={q.id}
-        id={q.id}
+        key={`${layoutMode}-${q.id}`}
+        id={`${layoutMode}-${q.id}`}
         data-card-id={q.id}
-        className={`bg-white border rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 shadow-xs transition-all space-y-3 sm:space-y-3.5 ${
+        data-nav-target={`card-${q.id}`}
+        className={`scroll-mt-24 bg-white border rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 shadow-xs transition-all space-y-3 sm:space-y-3.5 ${
           q.status === 'sepakat'
             ? 'border-emerald-200/90 ring-1 ring-emerald-100/70 shadow-emerald-50/50'
             : q.status === 'dibahas'
@@ -1588,7 +1835,7 @@ export function Stage2ProsesTaaruf({
         </div>
 
         {/* Colom Pertanyaan */}
-        <div id={`question-box-${q.id}`} className="p-3 sm:p-3.5 bg-gradient-to-r from-slate-50 to-rose-50/30 rounded-2xl border border-slate-200/80 transition-all">
+        <div id={`${layoutMode}-question-box-${q.id}`} data-nav-target={`question-${q.id}`} className="scroll-mt-24 p-3 sm:p-3.5 bg-gradient-to-r from-slate-50 to-rose-50/30 rounded-2xl border border-slate-200/80 transition-all">
           <div className="flex items-start justify-between gap-2.5">
             <div className="flex items-start gap-2.5 min-w-0 flex-1">
               <span className="w-5 h-5 rounded-md bg-sky-500/10 text-azure-700 font-black text-xs flex items-center justify-center shrink-0 mt-0.5">
@@ -1622,7 +1869,7 @@ export function Stage2ProsesTaaruf({
         {/* DUA KOLOM JAWABAN (RESPONSIF: 1 KOLOM DI MOBILE, 2 KOLOM DI TABLET/DESKTOP) */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-4">
           {/* Kolom Jawaban Calon Pria */}
-          <div id={`answer-box-pria-${q.id}`} className="bg-slate-50/70 border border-slate-200/80 rounded-2xl p-2.5 sm:p-4 space-y-1.5 focus-within:border-blue-400 focus-within:bg-blue-50/20 transition-all">
+          <div id={`${layoutMode}-answer-box-pria-${q.id}`} data-nav-target={`answer-pria-${q.id}`} className="scroll-mt-24 bg-slate-50/70 border border-slate-200/80 rounded-2xl p-2.5 sm:p-4 space-y-1.5 focus-within:border-blue-400 focus-within:bg-blue-50/20 transition-all">
             <div className="flex items-center justify-between gap-1">
               <label className="text-[11px] font-black text-slate-700 flex items-center gap-1.5 min-w-0">
                 <span className="w-4 h-4 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center text-[10px] shrink-0">
@@ -1662,7 +1909,7 @@ export function Stage2ProsesTaaruf({
               </div>
             </div>
             <textarea
-              id={`textarea-pria-${q.id}`}
+              id={`${layoutMode}-textarea-pria-${q.id}`}
               rows={3}
               disabled={!canEditAnswers}
               value={q.answerPria || ''}
@@ -1709,7 +1956,7 @@ export function Stage2ProsesTaaruf({
           </div>
 
           {/* Kolom Jawaban Calon Perempuan */}
-          <div id={`answer-box-wanita-${q.id}`} className="bg-sky-50/40 border border-sky-200/70 rounded-2xl p-2.5 sm:p-4 space-y-1.5 focus-within:border-rose-400 focus-within:bg-sky-50/60 transition-all">
+          <div id={`${layoutMode}-answer-box-wanita-${q.id}`} data-nav-target={`answer-wanita-${q.id}`} className="scroll-mt-24 bg-sky-50/40 border border-sky-200/70 rounded-2xl p-2.5 sm:p-4 space-y-1.5 focus-within:border-rose-400 focus-within:bg-sky-50/60 transition-all">
             <div className="flex items-center justify-between gap-1">
               <label className="text-[11px] font-black text-rose-950 flex items-center gap-1.5 min-w-0">
                 <span className="w-4 h-4 rounded-full bg-sky-100 text-azure-700 flex items-center justify-center text-[10px] shrink-0">
@@ -1749,7 +1996,7 @@ export function Stage2ProsesTaaruf({
               </div>
             </div>
             <textarea
-              id={`textarea-wanita-${q.id}`}
+              id={`${layoutMode}-textarea-wanita-${q.id}`}
               rows={3}
               disabled={!canEditAnswers}
               value={q.answerWanita || ''}
@@ -1797,7 +2044,7 @@ export function Stage2ProsesTaaruf({
         </div>
 
         {/* SUB-PERTANYAAN & SANGGAHAN (DISKUSI LANJUTAN) */}
-        <div id={`sub-questions-${q.id}`} className="p-3 bg-gradient-to-r from-slate-50 via-sky-50/20 to-slate-50 rounded-2xl border border-slate-200/90 space-y-2.5 transition-all">
+        <div id={`${layoutMode}-sub-questions-${q.id}`} data-nav-target={`sub-section-${q.id}`} className="scroll-mt-24 p-3 bg-gradient-to-r from-slate-50 via-sky-50/20 to-slate-50 rounded-2xl border border-slate-200/90 space-y-2.5 transition-all">
           <div className="flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="w-5 h-5 rounded-md bg-sky-100 text-azure-700 flex items-center justify-center text-xs shrink-0 font-bold">
@@ -1835,7 +2082,10 @@ export function Stage2ProsesTaaruf({
                 return (
                   <div
                     key={sub.id || sIdx}
-                    className="p-2.5 sm:p-3 bg-white border border-slate-200 rounded-xl space-y-2 shadow-2xs"
+                    id={sub.id ? `${layoutMode}-sub-item-${sub.id}` : undefined}
+                    data-sub-id={sub.id}
+                    data-nav-target={sub.id ? `sub-item-${sub.id}` : undefined}
+                    className="scroll-mt-24 p-2.5 sm:p-3 bg-white border border-slate-200 rounded-xl space-y-2 shadow-2xs transition-all"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
@@ -1893,7 +2143,10 @@ export function Stage2ProsesTaaruf({
                     {/* Dua Kolom Tanggapan Kecil */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
                       {/* Tanggapan Pria */}
-                      <div className="p-2 bg-slate-50/60 border border-slate-200 rounded-lg space-y-1">
+                      <div
+                        data-nav-target={sub.id ? `sub-answer-pria-${sub.id}` : undefined}
+                        className="scroll-mt-24 p-2 bg-slate-50/60 border border-slate-200 rounded-lg space-y-1 transition-all"
+                      >
                         <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-slate-600">
                           <div className="flex items-center gap-1 min-w-0">
                             <span className="truncate">👨 Jawaban {priaName ? priaName : 'Pria'}</span>
@@ -1950,7 +2203,10 @@ export function Stage2ProsesTaaruf({
                       </div>
 
                       {/* Tanggapan Wanita */}
-                      <div className="p-2 bg-sky-50/30 border border-sky-200/70 rounded-lg space-y-1">
+                      <div
+                        data-nav-target={sub.id ? `sub-answer-wanita-${sub.id}` : undefined}
+                        className="scroll-mt-24 p-2 bg-sky-50/30 border border-sky-200/70 rounded-lg space-y-1 transition-all"
+                      >
                         <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-rose-900">
                           <div className="flex items-center gap-1 min-w-0">
                             <span className="truncate">👩 Jawaban {wanitaName ? wanitaName : 'Perempuan'}</span>
@@ -2119,7 +2375,7 @@ export function Stage2ProsesTaaruf({
     );
   };
 
-  const renderQuestionsListContent = () => {
+  const renderQuestionsListContent = (layoutMode: 'mobile' | 'desktop') => {
     if (visibleQuestions.length === 0) {
       return (
         <div className="bg-white border-2 border-dashed border-sky-200 rounded-3xl p-8 text-center space-y-4 shadow-xs">
@@ -2214,7 +2470,7 @@ export function Stage2ProsesTaaruf({
               </div>
 
               <div className="space-y-3.5">
-                {group.items.map((q) => renderQuestionCard(q))}
+                {group.items.map((q) => renderQuestionCard(q, layoutMode))}
               </div>
             </div>
           ))}
@@ -2246,7 +2502,7 @@ export function Stage2ProsesTaaruf({
         </div>
 
         <div className="space-y-3.5">
-          {visibleQuestions.map((q) => renderQuestionCard(q))}
+          {visibleQuestions.map((q) => renderQuestionCard(q, layoutMode))}
         </div>
       </div>
     );
@@ -2690,7 +2946,7 @@ export function Stage2ProsesTaaruf({
           {/* Horizontal Scrollable Date Session Pills */}
           <div
             ref={dateScrollContainerRef}
-            className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5 pb-0.5 scroll-smooth"
+            className="relative flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5 pb-0.5 scroll-smooth"
           >
             {/* Semua Sesi Pill */}
             <button
@@ -2721,6 +2977,7 @@ export function Stage2ProsesTaaruf({
                 <button
                   key={item.date}
                   type="button"
+                  data-date-pill={item.date}
                   onClick={() => setSelectedDateFilter(item.date)}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-all border ${
                     isSelected
@@ -2776,7 +3033,7 @@ export function Stage2ProsesTaaruf({
       </div>
 
         {/* Render Question List for Mobile */}
-        {renderQuestionsListContent()}
+        {renderQuestionsListContent('mobile')}
       </div>
 
       {/* ============================================================== */}
@@ -2955,7 +3212,7 @@ export function Stage2ProsesTaaruf({
               </div>
             </div>
 
-            <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
+            <div ref={desktopDateScrollRef} className="relative space-y-1 max-h-56 overflow-y-auto pr-1">
               <button
                 type="button"
                 onClick={() => setSelectedDateFilter('all')}
@@ -2978,6 +3235,7 @@ export function Stage2ProsesTaaruf({
                   <button
                     key={item.date}
                     type="button"
+                    data-date-pill={item.date}
                     onClick={() => setSelectedDateFilter(item.date)}
                     className={`w-full p-2 rounded-xl text-left text-xs font-bold transition-all flex items-center justify-between border ${
                       isSelected
@@ -3204,7 +3462,7 @@ export function Stage2ProsesTaaruf({
           </div>
 
           {/* Questions Feed */}
-          {renderQuestionsListContent()}
+          {renderQuestionsListContent('desktop')}
         </div>
       </div>
 
