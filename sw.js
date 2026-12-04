@@ -1,4 +1,4 @@
-const CACHE_NAME = 'roadtohalal-cache-v12';
+const CACHE_NAME = 'roadtohalal-cache-v13';
 const PRECACHE_ASSETS = [
   '/',
   '/rute',
